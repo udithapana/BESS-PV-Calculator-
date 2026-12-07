@@ -140,6 +140,12 @@ footer.legal{margin-top:32px;padding-top:14px;border-top:1px solid var(--line);f
 footer.legal p{margin:0}
 footer.legal b{color:var(--ink);font-weight:600}
 footer.legal a{color:var(--ink)}
+.synccard{margin-bottom:16px}
+.synchead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:flex-start}
+.synchead h2 .pill{vertical-align:3px;margin-left:8px;font-family:var(--f-body)}
+pre.gas{max-height:280px;overflow:auto;background:var(--field);border:1px solid var(--line);border-radius:6px;padding:10px;font-family:var(--f-mono);font-size:11.5px;white-space:pre;margin:8px 0 0}
+ol.steps{padding-left:20px;font-size:13.5px;display:grid;gap:5px;max-width:84ch;margin:10px 0}
+ol.steps code{font-family:var(--f-mono);font-size:12.5px;background:var(--field);padding:0 4px;border-radius:3px}
 .empty{background:var(--panel);border:1px dashed var(--line);border-radius:10px;padding:28px 20px;text-align:center;color:var(--muted)}
 input[aria-invalid=true]{border-color:var(--warn);background:var(--warn-soft)}
 .seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:6px;overflow:hidden}
@@ -373,6 +379,36 @@ tr.short td{color:var(--muted)}
   </section>
 
   <section id="histView" role="tabpanel" aria-labelledby="tabHist" hidden>
+    <section class="card synccard" id="syncCard" hidden>
+      <div class="synchead">
+        <div><h2>Google Sheets backup <span class="pill no" id="syncChip">Not connected</span></h2><p class="lead" id="syncStatus" style="margin:4px 0 0"></p></div>
+        <div class="btns"><button type="button" id="syncNow" class="primary" hidden>Sync now</button><button type="button" id="syncCodeCopy" hidden>Copy connection code</button></div>
+      </div>
+      <details id="syncSetup" class="lh">
+        <summary>Connection settings</summary>
+        <div class="egrid">
+          <label class="fld" for="syncUrl"><span>Web App URL (from the Google Sheet script)</span><input type="url" id="syncUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+          <label class="fld" for="syncKey"><span>Sync key (same as SYNC_KEY in the script)</span><input type="password" id="syncKey" autocomplete="off"></label>
+        </div>
+        <div class="addbar" style="margin-top:10px"><button type="button" id="syncSave" class="primary">Connect and sync</button><button type="button" id="syncDisconnect" class="danger" hidden>Disconnect</button></div>
+        <div class="addbar" style="margin-top:10px"><label class="fld grow" for="syncCode"><span>Or paste a connection code from a teammate</span><input type="text" id="syncCode" autocomplete="off" placeholder="RBC1.…"></label><button type="button" id="syncCodeUse">Use code</button></div>
+        <details class="lh">
+          <summary>How to set up the Google Sheet (one time)</summary>
+          <ol class="steps">
+            <li>In the Google account you want to keep the history in, create a new Google Sheet, for example "Battery Calculator History".</li>
+            <li>Open <code>Extensions → Apps Script</code>. Delete the sample code and paste the script below (use <b>Copy script</b>).</li>
+            <li>Change <code>SYNC_KEY</code> to your own long secret, at least 8 characters (letters and numbers). Press <b>Save</b>.</li>
+            <li>Press <code>Deploy → New deployment</code>, choose type <b>Web app</b>. Set <b>Execute as: Me</b> and <b>Who has access: Anyone</b>. Press <b>Deploy</b> and allow access with your Google account.</li>
+            <li>Copy the <b>Web app URL</b> (it ends in <code>/exec</code>). Paste it above with the same sync key and press <b>Connect and sync</b>.</li>
+            <li>For each teammate's phone or PC: press <b>Copy connection code</b>, send it to them privately, and they paste it above.</li>
+            <li>If you change the script later, use <code>Deploy → Manage deployments → Edit → New version</code>, so the URL stays the same.</li>
+          </ol>
+          <p class="hint">Anyone with the URL and key can read and change the history, so share the connection code only with your team. A "History" tab in the Sheet lists every calculation with readable columns; the app manages the rows, so edit or delete calculations from the app, not in the Sheet.</p>
+          <div class="addbar"><button type="button" id="copyGas">Copy script</button></div>
+          <pre class="gas" id="gasCode"></pre>
+        </details>
+      </details>
+    </section>
     <div class="hist-tools">
       <input type="search" id="histSearch" placeholder="Search project, site, reference or engineer" aria-label="Search saved calculations">
       <p id="histInfo"></p>
@@ -1614,26 +1650,33 @@ function localDb(){
   const KEY='solar-battery-history-v1';
   const read=()=>{try{const o=JSON.parse(localStorage.getItem(KEY)||'{}');return o&&typeof o==='object'?o:{};}catch(e){return {};}};
   let store=read();
-  const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(store));return true;}catch(e){return false;}};
-  const subs=[];
+  const persist=()=>{IDB.set(KEY,store);try{localStorage.setItem(KEY,JSON.stringify(store));return true;}catch(e){return false;}};
+  const subs=[],hooks=[];
+  const hasItems=o=>Object.keys(o||{}).some(k=>k.includes('/items/'));
+  const notify=(p,op)=>{const m=/^teamcalcs\/local\/items\/([A-Za-z0-9_-]+)$/.exec(p);if(m)hooks.forEach(h=>{try{h(m[1],op,store[p]);}catch(e){}});};
   const kids=c=>Object.keys(store).filter(k=>k.startsWith(c+'/')&&!k.slice(c.length+1).includes('/'));
   const snap=c=>{const docs=kids(c).map(k=>({id:k.split('/').pop(),exists:true,data:()=>store[k],metadata:{fromCache:false,hasPendingWrites:false}}));return {docs,size:docs.length,empty:!docs.length,docChanges:()=>[]};};
   const fire=()=>subs.forEach(x=>setTimeout(()=>x.f(snap(x.c)),0));
   const err=(code)=>Object.assign(new Error(code),{code});
   const doc=p=>({id:p.split('/').pop(),path:p,
     get:async()=>({id:p.split('/').pop(),exists:p in store,data:()=>store[p]}),
-    set:async d=>{const old=store[p];store[p]=JSON.parse(JSON.stringify(d));if(!persist()){if(old===undefined)delete store[p];else store[p]=old;throw err('quota_exceeded');}fire();},
-    update:async d=>{if(!(p in store))throw err('invalid_argument');const old=store[p];store[p]=Object.assign({},old,JSON.parse(JSON.stringify(d)));if(!persist()){store[p]=old;throw err('quota_exceeded');}fire();},
-    delete:async()=>{delete store[p];persist();fire();}});
+    set:async d=>{const old=store[p];store[p]=JSON.parse(JSON.stringify(d));if(!persist()){if(old===undefined)delete store[p];else store[p]=old;throw err('quota_exceeded');}notify(p,'upsert');fire();},
+    update:async d=>{if(!(p in store))throw err('invalid_argument');const old=store[p];store[p]=Object.assign({},old,JSON.parse(JSON.stringify(d)));if(!persist()){store[p]=old;throw err('quota_exceeded');}notify(p,'upsert');fire();},
+    delete:async()=>{delete store[p];persist();notify(p,'delete');fire();}});
   const col=c=>{const q={orderBy:()=>q,limit:()=>q,
     onSnapshot(f){subs.push({c,f});setTimeout(()=>f(snap(c)),0);return()=>{};},
     doc:id=>doc(c+'/'+(id||('l'+Date.now().toString(36)+Math.random().toString(36).slice(2,7)))),
     add:async d=>{const r=col(c).doc();await r.set(d);return r;}};return q;};
-  try{window.addEventListener('storage',e=>{if(e.key===KEY){store=read();fire();}});}catch(e){}
+  try{window.addEventListener('storage',e=>{if(e.key===KEY||e.key===null){const r=read();if(hasItems(r)||!hasItems(store)){store=r;fire();}else persist();}});}catch(e){}
+  if(!hasItems(store))IDB.get(KEY).then(v=>{if(v&&hasItems(v)&&!hasItems(store)){store=v;persist();fire();}});   // browser storage was cleared: restore the device copy
   return {doc,collection:col,
+    onChange:h=>hooks.push(h),
+    items:()=>{const o={};Object.keys(store).forEach(k=>{const m=/^teamcalcs\/local\/items\/([A-Za-z0-9_-]+)$/.exec(k);if(m)o[m[1]]=store[k];});return o;},
+    applyRemote:list=>{if(!store['teamcalcs/local'])store['teamcalcs/local']={updatedAt:Date.now()};
+      list.forEach(x=>{const p='teamcalcs/local/items/'+x.id;if(x.data)store[p]=x.data;else delete store[p];});persist();fire();},
     exportAll:()=>JSON.parse(JSON.stringify(store)),
-    importAll:obj=>{let n=0;Object.keys(obj).forEach(k=>{if(/^teamcalcs\/local(\/items\/[A-Za-z0-9_-]+)?$/.test(k)&&obj[k]&&typeof obj[k]==='object'){if(k.includes('/items/')&&!(k in store))n++;store[k]=obj[k];}});
-      if(!persist())throw err('quota_exceeded');fire();return n;}};
+    importAll:obj=>{let n=0;const added=[];Object.keys(obj).forEach(k=>{if(/^teamcalcs\/local(\/items\/[A-Za-z0-9_-]+)?$/.test(k)&&obj[k]&&typeof obj[k]==='object'){if(k.includes('/items/')&&!(k in store)){n++;added.push(k);}store[k]=obj[k];}});
+      if(!persist())throw err('quota_exceeded');added.forEach(k=>notify(k,'upsert'));fire();return n;}};
 }
 $('bkBtn').addEventListener('click',()=>{
   if(!db||!db.exportAll)return;
@@ -1651,9 +1694,117 @@ $('rsFile').addEventListener('change',async e=>{
     const n=db.importAll(o.entries);toast(n?'Restored '+n+' calculation'+(n===1?'':'s'):'Those calculations are already here');}
   catch(err){toast(err&&err.code==='quota_exceeded'?'Not enough space on this device to restore':'That file is not a calculator backup');}
 });
+// ---------- device backup (IndexedDB) + Google Sheets sync (GitHub / installed app only) ----------
+const IDB={p:null,
+  open(){if(this.p)return this.p;this.p=new Promise(res=>{try{const r=indexedDB.open('solar-battery-calc',1);r.onupgradeneeded=()=>{try{r.result.createObjectStore('kv');}catch(e){}};r.onsuccess=()=>res(r.result);r.onerror=()=>res(null);r.onblocked=()=>res(null);}catch(e){res(null);}});return this.p;},
+  async get(k){const d=await this.open();if(!d)return undefined;return new Promise(res=>{try{const q=d.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>res(undefined);}catch(e){res(undefined);}});},
+  async set(k,v){const d=await this.open();if(!d)return;try{d.transaction('kv','readwrite').objectStore('kv').put(JSON.parse(JSON.stringify(v)),k);}catch(e){}}
+};
+const GAS_CODE="/**\n * Regen Solar Battery Calculator \u2013 Google Sheets history sync\n * Paste into the Google Sheet: Extensions > Apps Script, replace everything, then Deploy > New deployment > Web app.\n * Execute as: Me.  Who has access: Anyone.  Copy the Web app URL into the calculator.\n */\nconst SYNC_KEY = 'CHANGE-THIS-TO-YOUR-OWN-LONG-SECRET';   // put the same key in the calculator\nconst SHEET_NAME = 'History';\nconst HEAD = ['ID', 'Updated (ms)', 'Updated', 'Project / client', 'Site', 'Reference', 'Prepared by', 'System', 'BESS operation', 'BESS kWh', 'PV kWp', 'Deleted', 'Data (JSON)'];\n\nfunction doGet() {\n  return out({ ok: true, app: 'solar-battery-calculator' });\n}\n\nfunction doPost(e) {\n  let p = {};\n  try { p = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'bad_request' }); }\n  if (SYNC_KEY.indexOf('CHANGE-THIS') === 0) return out({ ok: false, error: 'key_not_set' });\n  if (!p.key || p.key !== SYNC_KEY) return out({ ok: false, error: 'bad_key' });\n  const lock = LockService.getScriptLock();\n  lock.waitLock(20000);\n  try {\n    const sh = getSheet();\n    if (p.action === 'ping') return out({ ok: true, count: listRows(sh).filter(r => r[11] !== 'yes').length });\n    if (p.action === 'list') {\n      return out({ ok: true, items: listRows(sh).map(r => ({\n        id: String(r[0]), updatedAt: Number(r[1]) || 0, deleted: r[11] === 'yes',\n        data: r[11] === 'yes' ? null : safeParse(r[12]) })) });\n    }\n    if (p.action === 'push') {\n      const rows = listRows(sh), index = {};\n      rows.forEach((r, i) => { index[String(r[0])] = i; });\n      const applied = [], skipped = [], failed = [];\n      (p.changes || []).forEach(c => {\n        const id = String(c.id || '');\n        if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) { failed.push({ id: id, error: 'bad_id' }); return; }\n        const t = Number(c.updatedAt) || Date.now();\n        const at = index[id];\n        if (at !== undefined && (Number(rows[at][1]) || 0) > t) { skipped.push(id); return; }   // newer copy already in the sheet\n        let row;\n        if (c.op === 'delete') {\n          row = [id, t, new Date(t), '', '', '', '', '', '', '', '', 'yes', ''];\n          if (at !== undefined) row.splice(3, 8, rows[at][3], rows[at][4], rows[at][5], rows[at][6], rows[at][7], rows[at][8], rows[at][9], rows[at][10]);\n        } else {\n          const d = c.data || {}, r = d.results || {};\n          const json = JSON.stringify(d);\n          if (json.length > 49000) { failed.push({ id: id, error: 'too_large' }); return; }\n          row = [id, t, new Date(t), d.project || '', d.site || '', d.refNo || '', d.preparedBy || '',\n            r.coupling === 'ac' ? 'AC coupling' : 'DC coupling', ({ all: 'Day, Peak & Off-peak', daypeak: 'Day & Peak', peak: 'Peak only' })[r.scen || 'all'] || '',\n            r.bess != null ? r.bess : '', r.pv != null ? r.pv : '', '', json];\n        }\n        if (at === undefined) { rows.push(row); index[id] = rows.length - 1; } else { rows[at] = row; }\n        applied.push(id);\n      });\n      if (rows.length) sh.getRange(2, 1, rows.length, HEAD.length).setValues(rows);\n      return out({ ok: true, applied: applied, skipped: skipped, failed: failed });\n    }\n    return out({ ok: false, error: 'bad_action' });\n  } finally {\n    lock.releaseLock();\n  }\n}\n\nfunction getSheet() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName(SHEET_NAME);\n  if (!sh) sh = ss.insertSheet(SHEET_NAME);\n  if (sh.getLastRow() === 0) {\n    sh.getRange(1, 1, 1, HEAD.length).setValues([HEAD]).setFontWeight('bold');\n    sh.setFrozenRows(1);\n  }\n  return sh;\n}\nfunction listRows(sh) {\n  const n = sh.getLastRow() - 1;\n  return n > 0 ? sh.getRange(2, 1, n, HEAD.length).getValues() : [];\n}\nfunction safeParse(s) { try { return JSON.parse(s); } catch (e) { return null; } }\nfunction out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }\n";
+const SYNC_LS='solar-battery-sheets-v1';
+const syncErrText=c=>c==='bad_key'?'The sync key does not match the SYNC_KEY in the Google Sheet script.'
+  :c==='key_not_set'?'Set your own SYNC_KEY in the Google Sheet script, then deploy a new version.'
+  :c==='offline'?'Offline. Changes will sync when you are back online.'
+  :c==='bad_url'?'The Web App URL should start with https://script.google.com/ and end with /exec.'
+  :'Could not reach the Google Sheet. Check the Web App URL, and that it is deployed with access for "Anyone".';
+const Sync={cfg:null,pending:{},last:0,busy:false,err:'',count:null,failed:0,t:null,
+  load(){try{const o=JSON.parse(localStorage.getItem(SYNC_LS)||'null');if(o&&typeof o==='object'){this.cfg=o.cfg||null;this.pending=o.pending||{};this.last=o.last||0;}}catch(e){}},
+  save(){const o={cfg:this.cfg,pending:this.pending,last:this.last};try{localStorage.setItem(SYNC_LS,JSON.stringify(o));}catch(e){}IDB.set(SYNC_LS,o);},
+  async restore(){if(this.cfg)return;const o=await IDB.get(SYNC_LS);if(o&&o.cfg){this.cfg=o.cfg;this.pending=o.pending||{};this.last=o.last||0;try{localStorage.setItem(SYNC_LS,JSON.stringify(o));}catch(e){}}},
+  on(){return !!(this.cfg&&this.cfg.url&&this.cfg.key);},
+  async call(action,extra,cfg){
+    const c=cfg||this.cfg;let r;
+    try{r=await fetch(c.url,{method:'POST',body:JSON.stringify(Object.assign({key:c.key,action},extra||{})),redirect:'follow'});}
+    catch(e){throw Object.assign(new Error('network'),{code:navigator.onLine===false?'offline':'network'});}
+    let j=null;try{j=await r.json();}catch(e){}
+    if(!r.ok||!j)throw Object.assign(new Error('network'),{code:'network'});
+    if(!j.ok)throw Object.assign(new Error(j.error||'error'),{code:j.error||'error'});
+    return j;
+  },
+  mark(id,op,data){if(!this.on())return;this.pending[id]={op,updatedAt:(op==='upsert'&&data&&data.updatedAt)||Date.now()};this.save();this.soon();},
+  soon(){clearTimeout(this.t);this.t=setTimeout(()=>this.run(),1200);},
+  async run(manual,depth){
+    if(!this.on()||!db||!db.items)return;
+    if(this.busy){if(manual)toast('Already syncing');return;}
+    if(navigator.onLine===false){this.err='offline';renderSync();if(manual)toast(syncErrText('offline'));return;}
+    this.busy=true;renderSync();
+    try{
+      let items=db.items();
+      const ids=Object.keys(this.pending);
+      if(ids.length){
+        const changes=ids.map(id=>{const p=this.pending[id];
+          return p.op==='delete'||!items[id]?{op:'delete',id,updatedAt:p.updatedAt}:{op:'upsert',id,updatedAt:items[id].updatedAt||p.updatedAt,data:items[id]};});
+        for(let i=0;i<changes.length;i+=20){
+          const j=await this.call('push',{changes:changes.slice(i,i+20)});
+          (j.applied||[]).concat(j.skipped||[]).forEach(id=>{delete this.pending[id];});
+          (j.failed||[]).forEach(f=>{delete this.pending[f.id];this.failed++;});
+          this.save();
+        }
+      }
+      const j=await this.call('list');
+      const remote={},apply=[];items=db.items();
+      (j.items||[]).forEach(it=>{remote[it.id]=it;if(this.pending[it.id])return;const l=items[it.id];
+        if(it.deleted){if(l&&(l.updatedAt||0)<=it.updatedAt)apply.push({id:it.id,data:null});}
+        else if(it.data&&(!l||(l.updatedAt||0)<it.updatedAt))apply.push({id:it.id,data:it.data});});
+      if(apply.length)db.applyRemote(apply);
+      let up=0;Object.keys(items).forEach(id=>{if(!remote[id]&&!this.pending[id]){this.pending[id]={op:'upsert',updatedAt:items[id].updatedAt||Date.now()};up++;}});
+      this.count=(j.items||[]).filter(i=>!i.deleted).length;
+      this.last=Date.now();this.err='';this.save();
+      if(up&&(depth||0)<2){this.busy=false;return this.run(manual,(depth||0)+1);}
+      if(manual)toast(this.failed?`Synced. ${this.failed} calculation${this.failed===1?' was':'s were'} too large for the Sheet.`:'Synced with Google Sheets');
+    }catch(e){this.err=e.code||'network';if(manual)toast(syncErrText(this.err));}
+    finally{this.busy=false;renderSync();}
+  }
+};
+function renderSync(){
+  const card=$('syncCard');if(!card||card.hidden)return;
+  const st=$('syncStatus'),chip=$('syncChip'),n=Object.keys(Sync.pending).length;
+  $('syncNow').hidden=!Sync.on();$('syncDisconnect').hidden=!Sync.on();$('syncCodeCopy').hidden=!Sync.on();
+  if(!Sync.on()){chip.className='pill no';chip.textContent='Not connected';st.textContent='History is saved on this device only. Connect a Google Sheet to keep a permanent copy and share it across phones and PCs.';return;}
+  if(Sync.busy){chip.className='pill ok';chip.textContent='Syncing…';st.textContent='Updating the Google Sheet…';return;}
+  if(Sync.err){chip.className='pill no';chip.textContent=Sync.err==='offline'?'Offline':'Sync problem';
+    st.textContent=syncErrText(Sync.err)+(n?` ${n} change${n===1?'':'s'} waiting to upload.`:'');return;}
+  chip.className='pill ok';chip.textContent='Connected';
+  st.textContent=(Sync.last?`Last synced ${when(Sync.last)}`:'Connected')+(Sync.count!=null?` · ${Sync.count} calculation${Sync.count===1?'':'s'} in the Sheet`:'')+(n?` · ${n} change${n===1?'':'s'} waiting`:'');
+}
+async function syncConnect(url,key){
+  url=(url||'').trim();key=(key||'').trim();
+  if(!/^https:\/\/script\.google(usercontent)?\.com\/.+/.test(url)&&!/^http:\/\/localhost(:\d+)?\//.test(url)){toast(syncErrText('bad_url'));return;}
+  if(key.length<8){toast('Use a sync key of at least 8 characters, the same as in the script.');return;}
+  const b=$('syncSave');b.disabled=true;b.textContent='Connecting…';
+  try{
+    const cfg={url,key};const j=await Sync.call('ping',null,cfg);
+    Sync.cfg=cfg;Sync.err='';Sync.count=j.count;Sync.save();$('syncSetup').open=false;
+    toast('Connected to Google Sheets');await Sync.run(false);renderSync();
+  }catch(e){toast(syncErrText(e.code));}
+  finally{b.disabled=false;b.textContent='Connect and sync';}
+}
+function initSync(){
+  $('syncCard').hidden=false;$('gasCode').textContent=GAS_CODE;
+  db.onChange((id,op,data)=>Sync.mark(id,op,data));
+  try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});}catch(e){}
+  Sync.load();
+  Sync.restore().then(()=>{if(Sync.cfg){$('syncUrl').value=Sync.cfg.url;$('syncKey').value=Sync.cfg.key;}renderSync();Sync.run(false);});
+  renderSync();
+  setInterval(()=>{if(document.visibilityState==='visible')Sync.run(false);},5*60*1000);
+  window.addEventListener('online',()=>Sync.run(false));
+  window.addEventListener('storage',e=>{if(e.key===null&&Sync.cfg)Sync.save();});   // another app on this site cleared storage: write the settings back
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&Date.now()-Sync.last>60000)Sync.run(false);});
+  $('syncNow').addEventListener('click',()=>Sync.run(true));
+  $('syncSave').addEventListener('click',()=>syncConnect($('syncUrl').value,$('syncKey').value));
+  $('syncDisconnect').addEventListener('click',()=>{Sync.cfg=null;Sync.pending={};Sync.err='';Sync.count=null;Sync.save();$('syncKey').value='';renderSync();toast('Disconnected. The Google Sheet keeps its copy.');});
+  $('syncCodeCopy').addEventListener('click',()=>{if(!Sync.on())return;
+    const code='RBC1.'+btoa(unescape(encodeURIComponent(JSON.stringify({u:Sync.cfg.url,k:Sync.cfg.key}))));
+    try{navigator.clipboard.writeText(code).then(()=>toast('Connection code copied. Send it privately to your team.'),()=>fallbackCopy(code));}catch(e){fallbackCopy(code);}});
+  $('syncCodeUse').addEventListener('click',()=>{const v=$('syncCode').value.trim();
+    try{if(!v.startsWith('RBC1.'))throw 0;const o=JSON.parse(decodeURIComponent(escape(atob(v.slice(5)))));$('syncUrl').value=o.u||'';$('syncKey').value=o.k||'';$('syncCode').value='';syncConnect(o.u,o.k);}
+    catch(e){toast('That is not a connection code from this calculator.');}});
+  $('copyGas').addEventListener('click',()=>{try{navigator.clipboard.writeText(GAS_CODE).then(()=>toast('Script copied'),()=>fallbackCopy(GAS_CODE));}catch(e){fallbackCopy(GAS_CODE);}});
+}
+
 (async function initHistory(){
   if(!(window.claude&&typeof window.claude.use==='function')){
-    db=localDb();histLocal=true;uid='local';isAdmin=true;canWrite=true;$('histBk').hidden=false;
+    db=localDb();histLocal=true;uid='local';isAdmin=true;canWrite=true;$('histBk').hidden=false;initSync();
   }else{
     try{const r=await Promise.all([window.claude.use('db'),window.claude.use('user')]);db=r[0];usr=r[1];}catch(e){}
     if(!db){histState='offline';renderHist();return;}
