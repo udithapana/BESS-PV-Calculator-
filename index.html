@@ -88,6 +88,14 @@ button:disabled{opacity:.6;cursor:progress}
 .hitem .acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .hitem .acts span{font-size:13px;color:var(--warn);font-weight:500}
 .hitem.cur{border-color:var(--ink)}
+.hfold{border:1px solid var(--line);border-radius:10px;padding:0 12px;background:rgba(127,127,127,.04)}
+.hfold>summary{cursor:pointer;padding:11px 2px;font-weight:600;font-size:15px;list-style:none}
+.hfold>summary::-webkit-details-marker{display:none}
+.hfold>summary::before{content:'▸ ';color:var(--muted)}.hfold[open]>summary::before{content:'▾ '}
+.hfold>summary span{font-weight:400;color:var(--muted);font-size:13px}
+.hfold .hlist{padding-bottom:12px}
+.myname{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:12px 0 2px;font-size:13.5px}
+.myname input{max-width:260px}
 button.danger{color:var(--warn)}
 button.danger.solid{background:var(--warn);color:var(--panel);border-color:var(--warn)}
 .est{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,380px);gap:24px;align-items:start}
@@ -409,8 +417,9 @@ tr.short td{color:var(--muted)}
         </details>
       </details>
     </section>
+    <label class="myname" id="myNameRow" for="myName" hidden><span>Your name</span><input type="text" id="myName" maxlength="40" placeholder="shown on what you save" autocomplete="name"><span class="hint" style="margin:0">Each calculation goes into the folder of the person who last saved or updated it.</span></label>
     <div class="hist-tools">
-      <input type="search" id="histSearch" placeholder="Search project, site, reference or engineer" aria-label="Search saved calculations">
+      <input type="search" id="histSearch" placeholder="Search project, site, reference or name" aria-label="Search saved calculations">
       <p id="histInfo"></p>
       <span class="hist-bk" id="histBk" hidden><button type="button" id="bkBtn">Back up</button><button type="button" id="rsBtn">Restore</button><input type="file" id="rsFile" accept="application/json,.json" hidden></span>
     </div>
@@ -1522,6 +1531,13 @@ async function downloadReport(){
 $('pdfBtn').addEventListener('click',downloadReport);
 
 // ---------- team history (shared db) ----------
+const NAME_LS='solar-battery-myname-v1';
+let myName='';try{myName=localStorage.getItem(NAME_LS)||'';}catch(e){}
+function setMyName(v,quiet){myName=String(v||'').replace(/\s+/g,' ').trim().slice(0,40);try{if(myName)localStorage.setItem(NAME_LS,myName);else localStorage.removeItem(NAME_LS);}catch(e){}IDB.set(NAME_LS,myName);if(!quiet)renderHist();}
+function initMyName(){$('myNameRow').hidden=false;$('myName').value=myName;
+  $('myName').addEventListener('change',e=>setMyName(e.target.value));
+  if(!myName)IDB.get(NAME_LS).then(v=>{if(v&&!myName){setMyName(v,true);$('myName').value=myName;renderHist();}});
+  try{window.addEventListener('storage',e=>{if(e.key===null&&myName)setMyName(myName,true);});}catch(e){}}
 let histLocal=false,db=null,usr=null,uid=null,canWrite=true,isAdmin=false,histDocs=[],histState='loading',loaded=null,confirmDel=null,renderTok=0;
 const keyOf=d=>d.owner+'/'+d.id;
 const itemRef=(owner,id)=>db.doc('teamcalcs/'+owner+'/items/'+id);
@@ -1547,7 +1563,7 @@ async function renderHist(){
   const tok=++renderTok;
   $('histCount').textContent=histState==='ready'&&histDocs.length?String(histDocs.length):'';
   const q=$('histSearch').value.trim().toLowerCase();
-  const rows=histDocs.filter(d=>!q||[d.project,d.site,d.refNo,d.preparedBy].join(' ').toLowerCase().includes(q));
+  const rows=histDocs.filter(d=>{if(!q)return true;const h=[d.project,d.site,d.refNo,d.preparedBy,d.savedByName,d.updatedByName].join(' ').toLowerCase();return q.split(/\s+/).every(w=>h.includes(w));});
   let names={};
   if(usr&&rows.length){const ids=[...new Set(rows.map(r=>r.createdBy).filter(x=>typeof x==='string'))];if(ids.length){try{names=await usr.profiles(ids);}catch(e){}}}
   if(tok!==renderTok)return;
@@ -1560,16 +1576,29 @@ async function renderHist(){
   info.textContent=histDocs.length?(q?`${rows.length} of ${histDocs.length} calculations`:`${histDocs.length} saved calculation${histDocs.length===1?'':'s'}, newest first`)+(canWrite?'':' · view only')+(histLocal?' · saved on this device':''):'';
   if(!histDocs.length){list.appendChild(elx('div','empty',histLocal?'No calculations saved on this device yet. Enter a project name under Report details, then press Save to history. Saved calculations stay on this phone or computer.':(canWrite?'No saved calculations yet. Enter a project name under Report details, then press Save to history.':'No saved calculations yet.')));return;}
   if(!rows.length){list.appendChild(elx('div','empty',`No saved calculation matches "${$('histSearch').value.trim()}".`));return;}
-  rows.forEach(d=>list.appendChild(histItem(d,names)));
+  // one folder per person: the person who last saved or updated the calculation (like the SLD app)
+  const F=new Map();rows.forEach(d=>{const k=folderOf(d,names);if(!F.has(k))F.set(k,[]);F.get(k).push(d);});
+  const keys=[...F.keys()].sort((a,b)=>(a==='Others')-(b==='Others')||a.localeCompare(b,undefined,{sensitivity:'base'}));
+  keys.forEach(k=>{const es=F.get(k).sort((a,b)=>(b.updatedAt||b.createdAt||0)-(a.updatedAt||a.createdAt||0));
+    const f=document.createElement('details');f.className='hfold';f.dataset.f=k;
+    f.open=!!q||keys.length===1||FOPEN.has(k)||(!!loaded&&es.some(d=>keyOf(d)===keyOf(loaded)));
+    const sm=elx('summary',null,'📁 '+k+' ');sm.appendChild(elx('span',null,'('+es.length+')'));f.appendChild(sm);
+    const inner=elx('div','hlist');es.forEach(d=>inner.appendChild(histItem(d,names)));f.appendChild(inner);
+    f.addEventListener('toggle',()=>{if(!$('histSearch').value.trim()){f.open?FOPEN.add(k):FOPEN.delete(k);}});
+    list.appendChild(f);});
 }
+const FOPEN=new Set();
+const nm=x=>String(x||'').replace(/\s+/g,' ').trim();
+function folderOf(d,names){return nm(d.updatedByName)||nm(d.savedByName)||nm(d.createdBy&&names[d.createdBy]&&names[d.createdBy].name)||nm(d.preparedBy)||'Others';}
 
 function histItem(d,names){
   const r=d.results||{};
   const it=elx('article','hitem'+(loaded&&keyOf(d)===keyOf(loaded)?' cur':''));
   const c1=elx('div');c1.appendChild(elx('div','t',d.project||'Untitled'));
   const sub=[d.site,d.refNo].filter(Boolean).join(' · ');if(sub)c1.appendChild(elx('div','m',sub));
-  const who=d.createdBy&&names[d.createdBy]?names[d.createdBy].name:'';
-  c1.appendChild(elx('div','m',(r.coupling==='ac'?'AC coupling · ':'')+SC_L[r.scen||'all']+' · saved '+when(d.updatedAt||d.createdAt)+(who?' by '+who:'')+(d.preparedBy?' · prepared by '+d.preparedBy:'')));
+  const who=nm(d.savedByName)||(d.createdBy&&names[d.createdBy]?names[d.createdBy].name:''),upd=nm(d.updatedByName);
+  const byTxt=upd&&upd!==who?(who?' by '+who+' · updated by '+upd:' · updated by '+upd):(who?' by '+who:'');
+  c1.appendChild(elx('div','m',(r.coupling==='ac'?'AC coupling · ':'')+SC_L[r.scen||'all']+' · saved '+when(d.updatedAt||d.createdAt)+byTxt+(d.preparedBy?' · prepared by '+d.preparedBy:'')));
   const c2=elx('div','fig');
   const fig=(k,v)=>{const sp=elx('span',null,k+' ');sp.appendChild(elx('b',null,v));c2.appendChild(sp);};
   fig('BESS',fmt(r.bess,1)+' kWh');fig('Min. solar',fmt(r.pv,2)+' kWp');
@@ -1627,12 +1656,13 @@ async function saveEntry(asUpdate){
   if(!state.project){toast('Add a project name under Report details first');try{$('project').focus();}catch(e){}return;}
   saving=true;const btn=asUpdate?$('updBtn'):$('saveBtn');btn.disabled=true;
   const data=entryData();
+  if(histLocal){const n=myName||nm(state.preparedBy);if(n)data.updatedByName=n;}
   try{
     if(asUpdate&&loaded){if(!mayChange(loaded)){toast('Only an admin or the person who saved this entry can change it');return;}
       await itemRef(loaded.owner,loaded.id).update(data);setLoaded(loaded,data.project,data.updatedAt);toast('Saved changes');}
     else{if(!uid){toast('Sign in to Claude to save calculations');return;}
       await db.doc('teamcalcs/'+uid).set({updatedAt:data.updatedAt});
-      data.createdAt=data.updatedAt;data.createdBy=uid;const ref=await db.collection('teamcalcs/'+uid+'/items').add(data);
+      if(data.updatedByName)data.savedByName=data.updatedByName;data.createdAt=data.updatedAt;data.createdBy=uid;const ref=await db.collection('teamcalcs/'+uid+'/items').add(data);
       setLoaded({id:ref.id,owner:uid},data.project,data.updatedAt);toast(histLocal?'Saved on this device':'Saved to history');}
   }catch(e){toast(errText(e,'save to'));if(e&&e.code==='invalid_argument'){canWrite=false;applyWrite();}}
   finally{saving=false;btn.disabled=false;}
@@ -1804,7 +1834,7 @@ function initSync(){
 
 (async function initHistory(){
   if(!(window.claude&&typeof window.claude.use==='function')){
-    db=localDb();histLocal=true;uid='local';isAdmin=true;canWrite=true;$('histBk').hidden=false;initSync();
+    db=localDb();histLocal=true;uid='local';isAdmin=true;canWrite=true;$('histBk').hidden=false;initMyName();initSync();
   }else{
     try{const r=await Promise.all([window.claude.use('db'),window.claude.use('user')]);db=r[0];usr=r[1];}catch(e){}
     if(!db){histState='offline';renderHist();return;}
